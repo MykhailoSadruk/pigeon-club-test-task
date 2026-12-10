@@ -7,7 +7,12 @@ name = "pigeon"
 version = "0.0.0"
 description = "Race results from loft timer events."
 requires-python = ">=3.12"
-dependencies = ["pytest"]
+dependencies = [
+    "fastapi",
+    "uvicorn",
+    "psycopg[binary]",
+    "pytest",
+]
 
 [tool.setuptools.packages.find]
 where = ["src"]
