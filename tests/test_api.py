@@ -1,5 +1,4 @@
 import pytest
-from fastapi.testclient import TestClient
 
 from pigeon.db import connect
 
@@ -8,6 +7,7 @@ pytestmark = pytest.mark.integration
 
 @pytest.fixture
 def client():
+    from fastapi.testclient import TestClient
     from pigeon.main import app
 
     with TestClient(app) as test_client:
