@@ -102,8 +102,13 @@ def load_events(conn: psycopg.Connection) -> list[dict[str, Any]]:
     return [row[0] for row in rows]
 
 
-def save_event(conn: psycopg.Connection, event: dict[str, Any]) -> None:
-    """Insert one event. The same key and body is a no-op instead of an error."""
+def same_payload(left: Any, right: Any) -> bool:
+    """Compare event bodies by value. Key order and surrounding whitespace do not count."""
+    return _canonical(left) == _canonical(right)
+
+
+def save_event(conn: psycopg.Connection, event: dict[str, Any]) -> str:
+    """Insert one event. Same body returns duplicate; a different body returns conflict."""
     key = event_key(event)
     try:
         with conn.transaction():
@@ -119,9 +124,25 @@ def save_event(conn: psycopg.Connection, event: dict[str, Any]) -> None:
             "select payload from events where idempotency_key = %s",
             (key,),
         ).fetchone()
-        if row is not None and row[0] == event:
-            return
-        raise
+        if row is not None and same_payload(row[0], event):
+            return "duplicate"
+        return "conflict"
+    return "accepted"
+
+
+def _canonical(value: Any) -> Any:
+    if isinstance(value, dict):
+        return {str(key): _canonical(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_canonical(item) for item in value]
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, (int, float, Decimal)):
+        number = Decimal(str(value))
+        if number == number.to_integral_value():
+            return int(number)
+        return number
+    return value
 
 
 def results_for(conn: psycopg.Connection, race_id: str) -> list[dict[str, Any]]:

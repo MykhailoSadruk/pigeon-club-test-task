@@ -7,7 +7,7 @@ from contextlib import asynccontextmanager
 
 import psycopg
 from fastapi import FastAPI, HTTPException, Request
-from psycopg import errors
+from fastapi.responses import JSONResponse
 
 from pigeon.db import apply_schema, connect, connect_with_retry, parse_event, results_for, save_event
 
@@ -38,7 +38,7 @@ def health() -> dict[str, str]:
 
 
 @app.post("/events")
-async def post_event(request: Request) -> dict[str, str]:
+async def post_event(request: Request) -> JSONResponse:
     try:
         body = json.loads(await request.body() or b"null")
     except json.JSONDecodeError as exc:
@@ -47,12 +47,10 @@ async def post_event(request: Request) -> dict[str, str]:
         event = parse_event(body)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
-    try:
-        with connect() as connection:
-            save_event(connection, event)
-    except errors.UniqueViolation as exc:
-        raise HTTPException(status_code=500, detail="conflict") from exc
-    return {"status": "accepted"}
+    with connect() as connection:
+        status = save_event(connection, event)
+    code = 409 if status == "conflict" else 200
+    return JSONResponse(status_code=code, content={"status": status})
 
 
 @app.get("/races/{race_id}/results")
