@@ -9,6 +9,7 @@ description = "Race results from loft timer events."
 requires-python = ">=3.12"
 dependencies = [
     "fastapi",
+    "pydantic",
     "uvicorn",
     "psycopg[binary]",
     "pytest",
