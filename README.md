@@ -46,25 +46,27 @@ Event types: `race` (the club, before the start), `arrival`, `power_on`, `clock_
 
 ## How a result is calculated
 
-Events can arrive in any order and can be repeated after a timeout. Each `GET` builds the answer from every stored event. There is no totals table, so an event that arrives later than its logical time corrects the next read.
+Each `GET` rebuilds the answer from the stored events. There is no totals table.
 
-One timer is ordered by `seq`, not by HTTP order. The pair `timer_id` and `seq` is unique for `arrival`, `power_on`, and `clock_check`. A repeat with the same body returns `200` and does not add a row. The same key with a different body returns `409`, and the first body stays in the database. The race key is `race_id`. The ring-replacement key is the pair of the old and new numbers. Bodies are compared by value, not by field order.
-
-Until the first `power_on`, the clock already shows UTC. If that segment has a `clock_check`, the offset comes from it. Each later `power_on` opens a new segment with a reset clock. True time there is known only from that segment's check: `true = clock + (true_time - check clock)`. The check with the smallest `seq` is used. With no check, the arrival is not a finish. A gap in `seq` does not by itself mean the power went out. If several checks in one segment disagree by more than a second, the speed is still taken from the first. A list of suspicions is not added to the race response.
-
-A bird's finish is the earliest true arrival strictly after `release_at`, from every timer whose ring matches an entry. An arrival before release, an arrival exactly at release, a repeat arrival, and a bird that was not entered are left out. Distance is the loft's meters from `distances_m`. Speed is meters per minute. The calculation uses `Decimal`, half up to two places: 751 meters in 12000 seconds is 3.76. Equal speeds are then sorted by the entry ring, ascending.
-
-A ring replacement has no time. It is one bird's chain of numbers for the whole season, applied when the result is read. A replacement the owner sent after the arrival still links the rings. If the replacement was forgotten, the new ring does not match an entry and the bird is absent. Rings are not changed during the race itself. If `entries` contains both the old and the new ring, the arrival closes the entry whose number matches literally.
+| Rule | What happens |
+| --- | --- |
+| Order | `seq` orders one timer. HTTP order does not. A gap in `seq` does not reset the clock. |
+| Idempotency | Postgres rejects a repeated key with `ON CONFLICT DO NOTHING`. The same body returns `200`. A different body returns `409`, and the first body stays. |
+| Keys | Timer events: `timer:{timer_id}:{seq}`. Race: `race:{race_id}`. Ring change: `ring:{old}->{new}`. |
+| Before the first `power_on` | The clock is already UTC. A `clock_check` in that segment replaces the zero offset. |
+| After `power_on` | The clock is reset until the next `power_on`. True time is `clock + (true_time - check clock)`, from the check with the smallest `seq` in that segment. No check means the arrival is not a finish. |
+| Disagreeing checks | Speed still uses the earliest `seq`. The race response does not list the disagreement. |
+| Finish | Earliest true arrival strictly after `release_at`. An arrival before release, exactly at release, a repeat, or a bird outside `entries` is left out. |
+| Speed | Meters per minute through `Decimal`, half up to two places. 751 meters in 12000 seconds is 3.76. Equal speeds sort by entry ring, ascending. |
+| Rings | `ring_replaced` is a season-long chain, applied at read time, including a late replacement. The response ring is the entry ring. A missing replacement omits the bird. Two entries on one chain: the literal ring match wins. |
 
 ## Decisions
 
-Python, FastAPI, and Postgres. The task turns on time and rounding, so speed uses `Decimal` with `ROUND_HALF_UP`, rather than binary `float` or the built-in `round`. The images `python:3.12-slim` and `postgres:16-alpine` are official and have no `--platform`: on amd64 and on arm64, compose builds the image for the machine it is running on. There are no cloud accounts and no keys. The database password is written in `docker-compose.yml` and is only for the local Postgres.
-
-Events sit in one table. An arrival can come in before the race description, and a foreign key would only get in the way. A UI, authentication, weather, and a season reliability ranking are left out on purpose: the task prefers one closed dispute to several unfinished ones. The dispute "who is faster" is closed by the results protocol. The dispute "the loft is twisting the clock" is closed by the check rule above.
+The choices and why they were made are in [DECISIONS.md](DECISIONS.md). Images are `python:3.12-slim` and `postgres:16-alpine`, with no `--platform`. The local database password lives only in `docker-compose.yml`.
 
 ## In half an hour
 
-Clone the repository into an empty directory, start compose, and run the three commands in Check. That is enough to see the startup, the tests, and that the data is kept. Why the rules are these ones: this file, `docs/decisions.md`, and `docs/assumptions.md`. The calculation itself: `src/pigeon/scoring.py` and `tests/test_scoring.py`. How the agent worked with this: `AGENTS.md`. The commit history was not squashed: first the model and the tests, then the API, then compose.
+Clone the repository into an empty directory, start compose, and run the three commands in Check. That is enough to see the startup, the tests, and that the data is kept. Why the rules are these ones: this file, `DECISIONS.md`, and `docs/assumptions.md`. The calculation itself: `src/pigeon/scoring.py` and `tests/test_scoring.py`. How the agent worked with this: `AGENTS.md`. The commit history was not squashed: first the model and the tests, then the API, then compose.
 
 ## What is missing
 

@@ -42,7 +42,7 @@ If two entries fall on one chain, the arrival closes the entry whose ring matche
 
 ## Idempotency
 
-Repeating the same key with the same body returns `200` and `{"status":"duplicate"}`. The row is not duplicated. The first accept returns `200` and `{"status":"accepted"}`. The same key with a different body returns `409` and `{"status":"conflict"}`, and the first body stays in the database. The comparison is semantic: JSON field order and whitespace do not matter.
+Repeating the same key with the same body returns `200` and `{"status":"duplicate"}`. The row is not duplicated. The first accept returns `200` and `{"status":"accepted"}`. The same key with a different body returns `409` and `{"status":"conflict"}`, and the first body stays in the database. Uniqueness is a Postgres constraint: the insert uses `ON CONFLICT (idempotency_key) DO NOTHING`, then the stored body is compared. The comparison is semantic: JSON field order and whitespace do not matter.
 
 Keys:
 
@@ -56,7 +56,7 @@ Invalid JSON, an unknown `type`, a time without a timezone, a distance that is n
 
 ## Storage
 
-One `events` table: `id bigserial`, `event_type text`, `payload jsonb`, `idempotency_key text unique`, `received_at timestamptz default now()`. `payload` holds the full event JSON, including `type`. There are no foreign keys between events: an arrival can arrive before `race`. The schema is created on startup if the table is not there yet.
+One `events` table: `id bigserial`, `event_type text`, `payload jsonb`, `idempotency_key text unique`, `received_at timestamptz default now()`. `payload` holds the full event JSON, including `type`. There are no foreign keys between events: an arrival can arrive before `race`. The table is an Alembic revision applied when the API starts. `DATABASE_URL` comes from the environment.
 
 The protocol has no weather. A season reliability ranking is not calculated.
 

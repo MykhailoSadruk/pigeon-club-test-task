@@ -9,16 +9,12 @@ import psycopg
 from fastapi import FastAPI, HTTPException, Request
 from fastapi.responses import JSONResponse
 
-from pigeon.db import apply_schema, connect, connect_with_retry, parse_event, results_for, save_event
+from pigeon.db import connect, parse_event, results_for, save_event, upgrade_schema
 
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
-    connection = connect_with_retry()
-    try:
-        apply_schema(connection)
-    finally:
-        connection.close()
+    upgrade_schema()
     yield
 
 

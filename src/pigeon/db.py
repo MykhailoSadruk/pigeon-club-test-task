@@ -11,40 +11,47 @@ from pathlib import Path
 from typing import Any
 
 import psycopg
-from psycopg import errors
 from psycopg.types.json import Json
 
 from pigeon.models import parse_event
 from pigeon.scoring import as_int, parse_time, score_race
 
-SCHEMA_PATH = Path(__file__).with_name("schema.sql")
-DEFAULT_DATABASE_URL = "postgresql://pigeon:pigeon@localhost:5432/pigeon"
 TIMER_TYPES = frozenset({"arrival", "power_on", "clock_check"})
 
 
 def database_url() -> str:
-    return os.environ.get("DATABASE_URL", DEFAULT_DATABASE_URL)
+    url = os.environ.get("DATABASE_URL")
+    if not url:
+        raise RuntimeError("DATABASE_URL is not set")
+    return url
 
 
 def connect() -> psycopg.Connection:
     return psycopg.connect(database_url())
 
 
-def connect_with_retry(attempts: int = 10, pause_seconds: float = 0.5) -> psycopg.Connection:
+def upgrade_schema(attempts: int = 10, pause_seconds: float = 0.5) -> None:
+    """Apply Alembic revisions. Retries while Postgres is still starting."""
+    from alembic import command
+    from alembic.config import Config
+
+    url = database_url()
+    if url.startswith("postgresql://"):
+        url = "postgresql+psycopg://" + url.removeprefix("postgresql://")
+    root = Path.cwd()
     last_error: Exception | None = None
     for _ in range(attempts):
         try:
-            return connect()
-        except psycopg.Error as exc:
+            cfg = Config(str(root / "alembic.ini"))
+            cfg.set_main_option("script_location", str(root / "alembic"))
+            cfg.set_main_option("sqlalchemy.url", url)
+            command.upgrade(cfg, "head")
+            return
+        except Exception as exc:
             last_error = exc
             time.sleep(pause_seconds)
     assert last_error is not None
     raise last_error
-
-
-def apply_schema(conn: psycopg.Connection) -> None:
-    conn.execute(SCHEMA_PATH.read_text(encoding="utf-8"))
-    conn.commit()
 
 
 def event_key(event: dict[str, Any]) -> str:
@@ -72,26 +79,27 @@ def same_payload(left: Any, right: Any) -> bool:
 
 
 def save_event(conn: psycopg.Connection, event: dict[str, Any]) -> str:
-    """Insert one event. Same body returns duplicate; a different body returns conflict."""
+    """Insert one event. The unique key is enforced by Postgres, not by a prior read."""
     key = event_key(event)
-    try:
-        with conn.transaction():
-            conn.execute(
-                """
-                insert into events (event_type, payload, idempotency_key)
-                values (%s, %s, %s)
-                """,
-                (event["type"], Json(event), key),
-            )
-    except errors.UniqueViolation:
+    with conn.transaction():
+        inserted = conn.execute(
+            """
+            insert into events (event_type, payload, idempotency_key)
+            values (%s, %s, %s)
+            on conflict (idempotency_key) do nothing
+            returning id
+            """,
+            (event["type"], Json(event), key),
+        ).fetchone()
+        if inserted is not None:
+            return "accepted"
         row = conn.execute(
             "select payload from events where idempotency_key = %s",
             (key,),
         ).fetchone()
-        if row is not None and same_payload(row[0], event):
-            return "duplicate"
-        return "conflict"
-    return "accepted"
+    if row is not None and same_payload(row[0], event):
+        return "duplicate"
+    return "conflict"
 
 
 def _canonical(value: Any) -> Any:

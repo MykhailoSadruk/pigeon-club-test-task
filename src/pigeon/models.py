@@ -2,9 +2,17 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Annotated, Any, Literal, Union, get_args
 
-from pydantic import BaseModel, ConfigDict, ValidationError, ValidationInfo, field_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+)
 
 from pigeon.scoring import as_int, parse_time
 
@@ -118,26 +126,35 @@ class RingReplacedEvent(_Event):
         return _text(value, str(info.field_name))
 
 
-MODELS: dict[str, type[_Event]] = {
-    "race": RaceEvent,
-    "arrival": ArrivalEvent,
-    "power_on": PowerOnEvent,
-    "clock_check": ClockCheckEvent,
-    "ring_replaced": RingReplacedEvent,
-}
+def _type_tag(model: type[_Event]) -> str:
+    args = get_args(model.model_fields["type"].annotation)
+    if len(args) != 1 or not isinstance(args[0], str):
+        raise RuntimeError(f"{model.__name__} needs a single type tag")
+    return args[0]
+
+
+# A new event type is a new model added to this tuple. The discriminator reads `type`.
+EVENT_MODELS = (
+    RaceEvent,
+    ArrivalEvent,
+    PowerOnEvent,
+    ClockCheckEvent,
+    RingReplacedEvent,
+)
+MODELS: dict[str, type[_Event]] = {_type_tag(model): model for model in EVENT_MODELS}
+ADAPTER = TypeAdapter(Annotated[Union[*EVENT_MODELS], Field(discriminator="type")])
 
 
 def parse_event(body: Any) -> dict[str, Any]:
     """Validate one event and return the body to store. Extra fields stay."""
     if not isinstance(body, dict):
         raise ValueError("event must be a JSON object")
-    event_type = body.get("type")
-    model = MODELS.get(event_type) if isinstance(event_type, str) else None
-    if model is None:
-        raise ValueError("unknown type")
     try:
-        parsed = model.model_validate(body)
+        parsed = ADAPTER.validate_python(body)
     except ValidationError as exc:
+        event_type = body.get("type")
+        if not isinstance(event_type, str) or event_type not in MODELS:
+            raise ValueError("unknown type") from exc
         raise _as_value_error(exc) from exc
     return parsed.model_dump()
 
