@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import time
+from datetime import timezone
 from decimal import Decimal
 from pathlib import Path
 from typing import Any
@@ -14,7 +15,7 @@ from psycopg import errors
 from psycopg.types.json import Json
 
 from pigeon.models import parse_event
-from pigeon.scoring import as_int, score_race
+from pigeon.scoring import as_int, parse_time, score_race
 
 SCHEMA_PATH = Path(__file__).with_name("schema.sql")
 DEFAULT_DATABASE_URL = "postgresql://pigeon:pigeon@localhost:5432/pigeon"
@@ -63,7 +64,7 @@ def load_events(conn: psycopg.Connection) -> list[dict[str, Any]]:
 
 
 def same_payload(left: Any, right: Any) -> bool:
-    """Compare event bodies by value. Key order and surrounding whitespace do not count."""
+    """Compare event bodies by value. Key order does not count. Z and +00:00 are one instant."""
     return _canonical(left) == _canonical(right)
 
 
@@ -102,7 +103,23 @@ def _canonical(value: Any) -> Any:
         if number == number.to_integral_value():
             return int(number)
         return number
+    if isinstance(value, str):
+        instant = _canonical_instant(value)
+        if instant is not None:
+            return instant
     return value
+
+
+def _canonical_instant(value: str) -> str | None:
+    """UTC instant for comparison. The stored body keeps the original spelling."""
+    if "T" not in value:
+        return None
+    try:
+        parsed = parse_time(value)
+    except (TypeError, ValueError):
+        return None
+    utc = parsed.astimezone(timezone.utc).replace(tzinfo=None)
+    return utc.isoformat(timespec="microseconds")
 
 
 def results_for(conn: psycopg.Connection, race_id: str) -> list[dict[str, Any]]:
