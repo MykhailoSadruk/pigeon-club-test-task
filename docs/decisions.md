@@ -1,9 +1,9 @@
-# Рішення
+# Decisions
 
-Python і Postgres. У задачі треба зберегти події і точно порахувати час, а це звичний для роботи набір: FastAPI віддає протокол, Postgres тримає дані після перезапуску.
+Python and Postgres. The task is to keep events and calculate time exactly, and this is the set used at work: FastAPI serves the protocol, Postgres keeps the data across a restart.
 
-Результат рахується в момент читання. Захід може прийти раніше за опис гонки, а заміна кільця — уже після заходу. Окрема таблиця підсумків зберігала б стару відповідь.
+The result is calculated when it is read. An arrival can come in before the race description, and a ring replacement can come in after the arrival. A separate totals table would keep the old answer.
 
-Інтерфейсу немає. Рецензент за пів години перевіряє запуск, числа і збереження даних, а не екран.
+There is no interface. In half an hour the reviewer checks startup, the numbers, and that the data is kept, not a screen.
 
-Одна таблиця `events`. У подій немає зовнішніх ключів одна на одну: порядок надсилання не збігається з логічним часом.
+One `events` table. Events have no foreign keys to each other: the order they are sent does not match logical time.

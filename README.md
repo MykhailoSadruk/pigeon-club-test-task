@@ -1,71 +1,71 @@
-# Клуб поштових голубів
+# Homing pigeon club
 
-Застосунок рахує, хто з птахів прилетів швидше. Клуб надсилає умови гонки, таймери надсилають заходи. Швидкість — це метри до голуб’ятні, поділені на хвилини від випуску до першого заходу після випуску.
+The application works out which bird flew faster. The club sends the race conditions, and the timers send the arrivals. Speed is the distance to the loft divided by the minutes from release to the first arrival after release.
 
-Інтерфейсу немає. Для запуску і перевірки достатньо Docker.
+There is no interface. Docker is enough to run and check the project.
 
-## Запуск
+## Run
 
-З кореня репозиторія:
+From the repository root:
 
     docker compose up -d --wait
 
 - API: http://localhost:8000
-- Здоров’я: http://localhost:8000/health
-- Опис запитів: http://localhost:8000/docs
+- Health: http://localhost:8000/health
+- Request reference: http://localhost:8000/docs
 
-Симулятор сам надсилає демо-гонку `demo-season-1` і після цього лишається запущеним. Так `docker compose up --wait` дочікується здорових сервісів і не бачить завершення симулятора як збій. Повторний `docker compose up` після `down` шле ті самі події. Результат від цього не змінюється.
+The simulator sends the `demo-season-1` race by itself and then stays running. That way `docker compose up --wait` waits for the healthy services and does not treat the simulator finishing as a failure. A later `docker compose up` after `down` sends the same events. The result does not change.
 
-Демо-результат:
+Demo result:
 
     curl -s http://localhost:8000/races/demo-season-1/results
 
-Очікуваний порядок: `UA-26-0002` зі швидкістю 1500, `UA-26-0003` зі швидкістю 1500, `UA-26-0001` зі швидкістю 1000. `UA-26-0004` у списку немає: після скидання годинника суддя так і не звірив час, тож фініш невідомий.
+Expected order: `UA-26-0002` at 1500, `UA-26-0003` at 1500, `UA-26-0001` at 1000. `UA-26-0004` is absent: after the clock reset the judge never checked the time, so the finish is unknown.
 
-## Перевірка
+## Check
 
     docker compose exec -T app python -m pytest -q
     docker compose exec -T app python -m pigeon.verify
     scripts/check-persistence.sh
 
-`pytest` перевіряє розрахунок і не чіпає базу. `verify` надсилає три свої гонки в уже піднятий API і порівнює числа. Команду можна запускати повторно. `check-persistence.sh` проганяє verify, потім `docker compose down` без `-v`, знову піднімає стек і читає ті самі гонки без нової публікації. Дані лежать у volume `pgdata`.
+`pytest` checks the calculation and does not touch the database. `verify` sends three races of its own to the API that is already up and compares the numbers. The command can be run again. `check-persistence.sh` runs verify, then `docker compose down` without `-v`, brings the stack back up, and reads the same races without posting them again. The data lives in the `pgdata` volume.
 
-Свої події надсилай на будь-який інший `race_id`. Демо і перевірка зайняли `demo-season-1`, `fixture-power-cut`, `fixture-rounding` і `fixture-ring`.
+Send your own events on any other `race_id`. The demo and the check already use `demo-season-1`, `fixture-power-cut`, `fixture-rounding`, and `fixture-ring`.
 
-## Протокол
+## Protocol
 
-`POST /events` приймає одну JSON-подію за запит. Відповідь `2xx` означає, що подію прийнято.
+`POST /events` accepts one JSON event per request. A `2xx` response means the event was accepted.
 
-`GET /races/{race_id}/results` повертає
+`GET /races/{race_id}/results` returns
 
     [{"ring": "UA-26-0001", "speed_m_per_min": 1234.56}]
 
-У масиві лише птахи з `entries`, які мають відомий фініш, від найшвидшого. Поле `ring` — номер із запису на гонку. Невідома гонка або гонка без фінішів дає `200` і `[]`.
+The array contains only birds from `entries` that have a known finish, fastest first. `ring` is the number from the race entry. An unknown race, or a race with no finishes, returns `200` and `[]`.
 
-Типи подій: `race` (клуб, до старту), `arrival`, `power_on`, `clock_check` (таймер), `ring_replaced` (власник). Поля ті самі, що в умові завдання. Невалідний JSON, невідомий тип, час без часового поясу чи нецілі метри — `400`.
+Event types: `race` (the club, before the start), `arrival`, `power_on`, `clock_check` (the timer), `ring_replaced` (the owner). The fields are the ones in the task. Invalid JSON, an unknown type, a time without a timezone, or a distance that is not a whole number of meters returns `400`.
 
-## Як рахується результат
+## How a result is calculated
 
-Події можна надсилати в будь-якому порядку і повторювати після таймауту. Кожен `GET` збирає відповідь з усіх збережених подій. Окремої таблиці підсумків немає, тому подія, що прийшла пізніше за логічний час, виправляє наступне читання.
+Events can arrive in any order and can be repeated after a timeout. Each `GET` builds the answer from every stored event. There is no totals table, so an event that arrives later than its logical time corrects the next read.
 
-Порядок одного таймера задає `seq`, не порядок HTTP. Пара `timer_id` і `seq` унікальна для `arrival`, `power_on` і `clock_check`. Повтор з тим самим тілом відповідає `200` і не додає рядок. Те саме ключ і інше тіло — `409`, у базі лишається перше тіло. Для гонки ключ — `race_id`, для заміни кільця — пара старого і нового номера. Тіло порівнюється за змістом, не за порядком полів.
+One timer is ordered by `seq`, not by HTTP order. The pair `timer_id` and `seq` is unique for `arrival`, `power_on`, and `clock_check`. A repeat with the same body returns `200` and does not add a row. The same key with a different body returns `409`, and the first body stays in the database. The race key is `race_id`. The ring-replacement key is the pair of the old and new numbers. Bodies are compared by value, not by field order.
 
-До першого `power_on` годинник уже показує UTC. Якщо в цьому відрізку є `clock_check`, зсув береться з неї. Кожен наступний `power_on` відкриває новий відрізок зі скинутим годинником. Істинний час там відомий лише зі звірки цього відрізка: `істинний = clock + (true_time - clock звірки)`. Береться звірка з найменшим `seq`. Немає звірки — захід не є фінішем. Пропуск номера `seq` сам по собі світло не вимикає. Якщо кілька звірок одного відрізка розходяться більше ніж на секунду, швидкість усе одно рахується від першої. Список підозр у відповідь перегонів не додається.
+Until the first `power_on`, the clock already shows UTC. If that segment has a `clock_check`, the offset comes from it. Each later `power_on` opens a new segment with a reset clock. True time there is known only from that segment's check: `true = clock + (true_time - check clock)`. The check with the smallest `seq` is used. With no check, the arrival is not a finish. A gap in `seq` does not by itself mean the power went out. If several checks in one segment disagree by more than a second, the speed is still taken from the first. A list of suspicions is not added to the race response.
 
-Фініш птаха — найраніший істинний захід строго після `release_at`, з усіх таймерів, чиє кільце зійшлося із записом. Захід до випуску, захід рівно у момент випуску, повторний захід і чужий птах у список не входять. Дистанція — метри голуб’ятні з `distances_m`. Швидкість у метрах за хвилину. Рахунок іде через `Decimal`, округлення half up до двох знаків: 751 метр за 12000 секунд дає 3.76. Однакова швидкість далі сортується за номером кільця із запису, за зростанням.
+A bird's finish is the earliest true arrival strictly after `release_at`, from every timer whose ring matches an entry. An arrival before release, an arrival exactly at release, a repeat arrival, and a bird that was not entered are left out. Distance is the loft's meters from `distances_m`. Speed is meters per minute. The calculation uses `Decimal`, half up to two places: 751 meters in 12000 seconds is 3.76. Equal speeds are then sorted by the entry ring, ascending.
 
-Заміна кільця не має часу. Це ланцюжок номерів одного птаха на весь сезон, і він застосовується в момент читання. Подія, яку власник надіслав уже після заходу, все одно зв’язує кільця. Якщо подію забули, нове кільце із записом не сходиться і птаха в результаті немає. Під час самої гонки кільце не міняють. Якщо в `entries` одночасно є і старе, і нове кільце, захід закриває той запис, чий номер збігся буквально.
+A ring replacement has no time. It is one bird's chain of numbers for the whole season, applied when the result is read. A replacement the owner sent after the arrival still links the rings. If the replacement was forgotten, the new ring does not match an entry and the bird is absent. Rings are not changed during the race itself. If `entries` contains both the old and the new ring, the arrival closes the entry whose number matches literally.
 
-## Рішення
+## Decisions
 
-Python, FastAPI і Postgres. У задачі головне — час і округлення, тому швидкість рахує `Decimal` з `ROUND_HALF_UP`, а не двійковий `float` і не вбудований `round`. Образи `python:3.12-slim` і `postgres:16-alpine` офіційні і без `--platform`: на amd64 і на arm64 збирається образ тієї машини, де запущено compose. Хмарних акаунтів і ключів немає. Пароль бази записаний у `docker-compose.yml` і призначений лише для локального Postgres.
+Python, FastAPI, and Postgres. The task turns on time and rounding, so speed uses `Decimal` with `ROUND_HALF_UP`, rather than binary `float` or the built-in `round`. The images `python:3.12-slim` and `postgres:16-alpine` are official and have no `--platform`: on amd64 and on arm64, compose builds the image for the machine it is running on. There are no cloud accounts and no keys. The database password is written in `docker-compose.yml` and is only for the local Postgres.
 
-Події лежать в одній таблиці. Захід може прийти раніше за опис гонки, і зовнішній ключ тут лише заважав би. UI, авторизація, погода і сезонний рейтинг надійності свідомо не входять у застосунок: в умові важливіша одна закрита суперечка, ніж кілька незакінчених. Суперечка «хто швидший» закрита протоколом результатів. Суперечка «голуб’ятня крутить час» закрита правилом звірки вище.
+Events sit in one table. An arrival can come in before the race description, and a foreign key would only get in the way. A UI, authentication, weather, and a season reliability ranking are left out on purpose: the task prefers one closed dispute to several unfinished ones. The dispute "who is faster" is closed by the results protocol. The dispute "the loft is twisting the clock" is closed by the check rule above.
 
-## За пів години
+## In half an hour
 
-Клонувати репозиторій у чисту теку, підняти compose і прогнати три команди з розділу «Перевірка». Цього достатньо, щоб побачити запуск, тести і збереження даних. Чому правила саме такі — цей файл, `docs/decisions.md` і `docs/assumptions.md`. Сам розрахунок — `src/pigeon/scoring.py` і `tests/test_scoring.py`. Як з цим працював агент — `AGENTS.md`. Історію комітів не згортали: спершу модель і тести, потім API, потім compose.
+Clone the repository into an empty directory, start compose, and run the three commands in Check. That is enough to see the startup, the tests, and that the data is kept. Why the rules are these ones: this file, `docs/decisions.md`, and `docs/assumptions.md`. The calculation itself: `src/pigeon/scoring.py` and `tests/test_scoring.py`. How the agent worked with this: `AGENTS.md`. The commit history was not squashed: first the model and the tests, then the API, then compose.
 
-## Чого бракує
+## What is missing
 
-Немає окремого звіту про таймер, у якого кілька звірок одного відрізка розходяться більше ніж на секунду. На список результатів це не впливає: швидкість усе одно береться від звірки з найменшим `seq`.
+There is no separate report for a timer whose checks in one segment disagree by more than a second. That does not change the result list: speed is still taken from the check with the smallest `seq`.

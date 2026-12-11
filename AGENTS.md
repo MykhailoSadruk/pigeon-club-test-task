@@ -1,9 +1,9 @@
-# Для агента
+# For the agent
 
-Тести моделі в `tests/test_scoring.py` пиши і тримай зеленими раніше за будь-який HTTP.
+Write the model tests in `tests/test_scoring.py` and keep them green before any HTTP.
 
-Протокол не змінюй. `GET /races/{race_id}/results` лишається списком об’єктів з полями `ring` і `speed_m_per_min`.
+Do not change the protocol. `GET /races/{race_id}/results` stays a list of objects with `ring` and `speed_m_per_min`.
 
-Час і швидкість рахуй лише через `Decimal` і `ROUND_HALF_UP`. Вбудований `round` не використовуй.
+Calculate time and speed only through `Decimal` and `ROUND_HALF_UP`. Do not use the built-in `round`.
 
-Файл передачі завдання в репозиторій не клади.
+Do not put the task handoff file in the repository.

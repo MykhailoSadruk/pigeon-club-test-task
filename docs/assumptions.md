@@ -1,85 +1,85 @@
-# Припущення: годинник, кільця, ідемпотентність
+# Assumptions: clock, rings, idempotency
 
-Результат гонки збирається з подій у момент читання. Окремої таблиці результатів немає.
+A race result is assembled from events at read time. There is no results table.
 
-Швидкість рахується лише через `Decimal`, округлення `ROUND_HALF_UP` до двох знаків. Вбудований `round` не використовується.
+Speed is calculated only through `Decimal`, rounded with `ROUND_HALF_UP` to two places. The built-in `round` is not used.
 
-## Час таймера
+## Timer clock
 
-Час відновлюється за `seq`, не за порядком HTTP. У межах одного `timer_id` події діляться на відрізки: відрізок 0 триває до першого `power_on`, кожен `power_on` відкриває наступний. `clock_check` належить відрізку, у який потрапляє його `seq`. Дірка в `seq` новий відрізок не відкриває і сама по собі світло не вимикає.
+Time is recovered by `seq`, not by HTTP order. Within one `timer_id`, events are split into segments: segment 0 lasts until the first `power_on`, and each `power_on` opens the next one. A `clock_check` belongs to the segment its `seq` falls in. A gap in `seq` does not open a new segment and does not by itself mean the power went out.
 
-Зміщення відрізка:
+Segment offset:
 
-- Відрізок 0 без звірки: зміщення `0`. `clock` уже UTC.
-- Відрізок 0 зі звіркою і будь-який пізніший відрізок зі звіркою: зміщення від звірки з найменшим `seq`, `true_time - clock`.
-- Пізніший відрізок без звірки: час невідомий. Захід з цього відрізка фінішем не є.
+- Segment 0 with no check: offset `0`. `clock` is already UTC.
+- Segment 0 with a check, and any later segment with a check: the offset comes from the check with the smallest `seq`, `true_time - clock`.
+- A later segment with no check: the time is unknown. An arrival from that segment is not a finish.
 
-Формула: `істинний_час = clock + (true_time - clock_check.clock)`. Епоха ніде не зашита.
+Formula: `true_time = clock + (true_time - clock_check.clock)`. No epoch is hard-coded.
 
-Кілька звірок в одному відрізку: для результату береться звірка з найменшим `seq`. Якщо зміщення розходиться більше ніж на секунду, це позначка суперечки. Склад результату вона не змінює. Список підозр у відповідь перегонів не входить. Окремий `GET /timers/{timer_id}/clock` у цей обсяг не входить.
+Several checks in one segment: the result uses the check with the smallest `seq`. If the offsets disagree by more than a second, that is a dispute mark. It does not change who is in the result. The race response does not include a list of suspicions. A separate `GET /timers/{timer_id}/clock` is outside this scope.
 
-## Фініш і швидкість
+## Finish and speed
 
-Фініш — найраніший істинний захід строго після `release_at`, з усіх таймерів, чиє кільце зійшлося із записом. Захід до випуску, захід рівно у момент випуску, повторний захід, птах не з `entries` і захід з невідомим часом у список не входять. Нуль або від’ємний час польоту фінішем не є.
+The finish is the earliest true arrival strictly after `release_at`, from every timer whose ring matches an entry. An arrival before release, an arrival exactly at release, a repeat arrival, a bird that is not in `entries`, and an arrival with unknown time are left out. Zero or negative flight time is not a finish.
 
-Дистанція — `distances_m` голуб’ятні цього запису. `loft_id` порівнюється як рядок. Немає дистанції — цього птаха пропусти, решту гонки порахуй.
+Distance is `distances_m` for that entry's loft. `loft_id` is compared as a string. If the distance is missing, skip that bird and still score the rest of the race.
 
-`meters_per_minute(distance_m, elapsed_seconds) = distance_m * 60 / elapsed_seconds`, `ROUND_HALF_UP` до `0.01`.
+`meters_per_minute(distance_m, elapsed_seconds) = distance_m * 60 / elapsed_seconds`, `ROUND_HALF_UP` to `0.01`.
 
-`score_race` бере події всіх типів і рахує лише переданий `race_id`. Подія `race` може стояти в списку після заходів. Дві події `race` з одним `race_id`: береться перша. Два записи з одним і тим самим `ring` у `entries`: береться перший. Дві гонки в одному списку не змішуються.
+`score_race` takes events of every type and scores only the given `race_id`. The `race` event may sit in the list after the arrivals. Two `race` events with the same `race_id`: the first is used. Two entries with the same `ring`: the first is used. Two races in one list are not mixed.
 
-Повтор `(timer_id, seq)` у `score_race` — це одна подія. Береться перше тіло в списку.
+A repeated `(timer_id, seq)` in `score_race` is one event. The first body in the list is kept.
 
-Невідомий `race_id` дає `200` і `[]`. Однакова швидкість сортується за кільцем із `entries`, за зростанням.
+An unknown `race_id` returns `200` and `[]`. Equal speeds are sorted by the entry ring, ascending.
 
-## Кільця
+## Rings
 
-`ring` у відповіді — номер із `entries`. `ring_replaced` не має часу і не має `race_id`: це один ланцюжок номерів на весь список подій, і він застосовується в момент читання. Пізня заміна все одно зв’язує вже збережений захід. Забута заміна означає, що нове кільце із записом не сходиться і птаха в результаті немає. Ланцюжок `A→B→C` — один птах. Під час самої гонки кільце не міняють.
+`ring` in the response is the number from `entries`. `ring_replaced` has no time and no `race_id`: it is one chain of numbers for the whole event list, applied at read time. A late replacement still links an arrival that is already stored. A forgotten replacement means the new ring does not match an entry, so the bird is absent. The chain `A→B→C` is one bird. Rings are not changed during the race itself.
 
-Якщо два записи в `entries` потрапили в один ланцюжок, захід закриває той запис, чиє кільце збігається буквально. Другий запис цим заходом не закривається.
+If two entries fall on one chain, the arrival closes the entry whose ring matches literally. The other entry is not closed by that arrival.
 
-`old_ring == new_ring` — `200` і порожня дія.
+`old_ring == new_ring` is `200` and an empty action.
 
-## Ідемпотентність
+## Idempotency
 
-Повтор того самого ключа з тим самим тілом — `200` і `{"status":"duplicate"}`, рядок не дублюється. Перше прийняття — `200` і `{"status":"accepted"}`. Той самий ключ з іншим тілом — `409` і `{"status":"conflict"}`, у базі лишається перше тіло. Порівняння семантичне: порядок полів JSON і пробіли не важливі.
+Repeating the same key with the same body returns `200` and `{"status":"duplicate"}`. The row is not duplicated. The first accept returns `200` and `{"status":"accepted"}`. The same key with a different body returns `409` and `{"status":"conflict"}`, and the first body stays in the database. The comparison is semantic: JSON field order and whitespace do not matter.
 
-Ключі:
+Keys:
 
 - `arrival`, `power_on`, `clock_check` → `timer:{timer_id}:{seq}`
 - `race` → `race:{race_id}`
 - `ring_replaced` → `ring:{old_ring}->{new_ring}`
 
-`seq` уже ціле, тож `1` і `1.0` — один ключ.
+`seq` is already an integer, so `1` and `1.0` are one key.
 
-Невалідний JSON, невідомий `type`, час без часового поясу, нецілі метри або нецілий `seq` — `400`. `+00:00` рівнозначне `Z`. Дробові секунди зберігаються. Число, яке ціле по суті (`60000.0`, `1.0`), приймається як ціле. Зайве поле ігнорується.
+Invalid JSON, an unknown `type`, a time without a timezone, a distance that is not a whole number of meters, or a `seq` that is not an integer returns `400`. `+00:00` is equivalent to `Z`. Fractional seconds are stored. A number that is whole in value (`60000.0`, `1.0`) is accepted as an integer. An extra field is ignored.
 
-## Зберігання
+## Storage
 
-Одна таблиця `events`: `id bigserial`, `event_type text`, `payload jsonb`, `idempotency_key text unique`, `received_at timestamptz default now()`. У `payload` лежить повний JSON події, разом із полем `type`. Зовнішніх ключів між подіями немає: захід може прийти раніше за `race`. Схема створюється на старті, якщо таблиці ще немає.
+One `events` table: `id bigserial`, `event_type text`, `payload jsonb`, `idempotency_key text unique`, `received_at timestamptz default now()`. `payload` holds the full event JSON, including `type`. There are no foreign keys between events: an arrival can arrive before `race`. The schema is created on startup if the table is not there yet.
 
-Погоди в протоколі немає. Сезонний рейтинг надійності не рахується.
+The protocol has no weather. A season reliability ranking is not calculated.
 
-## Числа, з якими звіряються тести
+## Numbers the tests check
 
-Випуск у прикладах нижче: `2026-06-01T07:00:00Z`, якщо не сказано інакше.
+Release in the examples below is `2026-06-01T07:00:00Z`, unless stated otherwise.
 
-Приклад збою живлення. `UA-26-0001`, `loft-a`, 60000 м, захід `2026-06-01T08:00:00Z` без `power_on` → 60 хв → `1000.00`. `UA-26-0002`, `loft-b`, 45000 м: `power_on` seq 10 `clock = 1970-01-01T00:00:00Z`, захід seq 11 `clock = 1970-01-01T00:30:00Z`, звірка seq 12 `clock = 1970-01-01T01:00:00Z`, `true_time = 2026-06-01T08:00:00Z`. Істинний час заходу `2026-06-01T07:30:00Z` → 30 хв → `1500.00`. Порядок: спочатку `UA-26-0002`, потім `UA-26-0001`.
+Power-cut example. `UA-26-0001`, `loft-a`, 60000 m, arrival `2026-06-01T08:00:00Z` with no `power_on` → 60 min → `1000.00`. `UA-26-0002`, `loft-b`, 45000 m: `power_on` seq 10 `clock = 1970-01-01T00:00:00Z`, arrival seq 11 `clock = 1970-01-01T00:30:00Z`, check seq 12 `clock = 1970-01-01T01:00:00Z`, `true_time = 2026-06-01T08:00:00Z`. The arrival's true time is `2026-06-01T07:30:00Z` → 30 min → `1500.00`. Order: `UA-26-0002` first, then `UA-26-0001`.
 
-Округлення. 751 м і 12000 секунд дають рівно `3.755`. `ROUND_HALF_UP` до двох знаків дає `3.76`. Той самий випадок як гонка: `UA-26-0100`, `loft-r`, 751 м, захід `2026-06-01T10:20:00Z` → `3.76`.
+Rounding. 751 m and 12000 seconds are exactly `3.755`. `ROUND_HALF_UP` to two places gives `3.76`. The same case as a race: `UA-26-0100`, `loft-r`, 751 m, arrival `2026-06-01T10:20:00Z` → `3.76`.
 
-Звірка на відрізку 0 перекриває нульове зміщення. Звірка seq 1: `clock = 2026-06-01T06:00:00Z`, `true_time = 2026-06-01T06:00:02Z`. Захід seq 2: `clock = 2026-06-01T08:00:00Z`. Істинний час `2026-06-01T08:00:02Z`, 60000 м, 3602 секунди від випуску → `999.44`.
+A check on segment 0 overrides the zero offset. Check seq 1: `clock = 2026-06-01T06:00:00Z`, `true_time = 2026-06-01T06:00:02Z`. Arrival seq 2: `clock = 2026-06-01T08:00:00Z`. True time `2026-06-01T08:00:02Z`, 60000 m, 3602 seconds after release → `999.44`.
 
-Другий цикл живлення, 60000 м. Seq 1 `power_on` `1970-01-01T00:00:00Z`. Seq 2 звірка `clock = 1970-01-01T01:00:00Z`, `true_time = 2026-06-01T06:00:00Z`. Seq 3 захід `clock = 1970-01-01T02:00:00Z` дає рівно випуск `2026-06-01T07:00:00Z` і фінішем не є. Seq 4 `power_on` `1970-01-01T00:00:00Z`. Seq 5 звірка `clock = 1970-01-01T00:30:00Z`, `true_time = 2026-06-01T08:00:00Z`. Seq 6 захід `clock = 1970-01-01T00:30:00Z` → `2026-06-01T08:00:00Z` → `1000.00`.
+Second power cycle, 60000 m. Seq 1 `power_on` `1970-01-01T00:00:00Z`. Seq 2 check `clock = 1970-01-01T01:00:00Z`, `true_time = 2026-06-01T06:00:00Z`. Seq 3 arrival `clock = 1970-01-01T02:00:00Z` lands exactly on release `2026-06-01T07:00:00Z` and is not a finish. Seq 4 `power_on` `1970-01-01T00:00:00Z`. Seq 5 check `clock = 1970-01-01T00:30:00Z`, `true_time = 2026-06-01T08:00:00Z`. Seq 6 arrival `clock = 1970-01-01T00:30:00Z` → `2026-06-01T08:00:00Z` → `1000.00`.
 
-Дірка в `seq`: seq 1 і seq 5 без `power_on` обидва у відрізку 0. Фініш береться від ранішого істинного часу.
+A gap in `seq`: seq 1 and seq 5 with no `power_on` are both in segment 0. The finish is taken from the earlier true time.
 
-Ланцюжок кілець. Заміна `A→B` і `B→C`, у записі `A`, у заході `C`, у відповіді `A`.
+Ring chain. Replacements `A→B` and `B→C`, entry `A`, arrival `C`, response `A`.
 
-Нічия. Дві швидкості `1500.00`, кільця `UA-26-0002` і `UA-26-0003`, у відповіді в цьому порядку.
+A tie. Two speeds of `1500.00`, rings `UA-26-0002` and `UA-26-0003`, in that order in the response.
 
-Демо-гонка `demo-season-1`. Записи: `UA-26-0001`/`loft-a`, `UA-26-0002`/`loft-b`, `UA-26-0003`/`loft-c`, `UA-26-0004`/`loft-a`. Дистанції: `loft-a` 60000, `loft-b` 45000, `loft-c` 30000. Очікуваний порядок: `UA-26-0002` `1500.00`, `UA-26-0003` `1500.00`, `UA-26-0001` `1000.00`. `UA-26-0004` немає: після `power_on` звірки не було. `UA-26-0003` є у відповіді, хоча таймер бачив `UA-26-0099`.
+Demo race `demo-season-1`. Entries: `UA-26-0001`/`loft-a`, `UA-26-0002`/`loft-b`, `UA-26-0003`/`loft-c`, `UA-26-0004`/`loft-a`. Distances: `loft-a` 60000, `loft-b` 45000, `loft-c` 30000. Expected order: `UA-26-0002` `1500.00`, `UA-26-0003` `1500.00`, `UA-26-0001` `1000.00`. `UA-26-0004` is absent: after `power_on` there was no check. `UA-26-0003` is in the response even though the timer saw `UA-26-0099`.
 
-`fixture-power-cut` дає той самий порядок, що приклад збою: `UA-26-0002` `1500.00`, потім `UA-26-0001` `1000.00`.
+`fixture-power-cut` has the same order as the power-cut example: `UA-26-0002` `1500.00`, then `UA-26-0001` `1000.00`.
 
-`fixture-ring`: запис `UA-26-0003` / `loft-c` / 30000 м, захід кільця `UA-26-0099` о `2026-06-01T07:20:00Z`, заміна `UA-26-0003` → `UA-26-0099` стоїть у списку після заходу. У відповіді лише `UA-26-0003` і `1500.00`.
+`fixture-ring`: entry `UA-26-0003` / `loft-c` / 30000 m, arrival of ring `UA-26-0099` at `2026-06-01T07:20:00Z`, replacement `UA-26-0003` → `UA-26-0099` sits in the list after the arrival. The response contains only `UA-26-0003` and `1500.00`.
