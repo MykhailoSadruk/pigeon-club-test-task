@@ -64,7 +64,10 @@ def load_events(conn: psycopg.Connection) -> list[dict[str, Any]]:
 
 
 def same_payload(left: Any, right: Any) -> bool:
-    """Compare event bodies by value. Key order does not count. Z and +00:00 are one instant."""
+    """Compare parsed JSON values. Key order does not count, 1 and 1.0 match, and Z and +00:00 are one instant.
+
+    Whitespace is already gone: the JSON parser removes it before this runs.
+    """
     return _canonical(left) == _canonical(right)
 
 
